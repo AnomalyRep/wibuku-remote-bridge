@@ -26,6 +26,7 @@ class BridgeHook : IXposedHookLoadPackage {
         private const val BRIDGE_TOKEN = "wibuku-secret-token"
 
         private val capturedHeaders = ConcurrentHashMap<String, String>()
+        private val capturedLogs = java.util.Collections.synchronizedList(mutableListOf<String>())
         private val isStarted = AtomicBoolean(false)
         private val executor = Executors.newCachedThreadPool()
     }
@@ -47,6 +48,23 @@ class BridgeHook : IXposedHookLoadPackage {
                         val key = param.args[0] as? String ?: return
                         val value = param.args[1] as? String ?: return
                         capturedHeaders[key] = value
+                    }
+                }
+            )
+
+            // Hook getInputStream to log real API URLs called by Wibuku
+            XposedHelpers.findAndHookMethod(
+                HttpURLConnection::class.java,
+                "getInputStream",
+                object : XC_MethodHook() {
+                    override fun beforeHookedMethod(param: MethodHookParam) {
+                        val conn = param.thisObject as? HttpURLConnection ?: return
+                        val entry = "[${conn.requestMethod}] ${conn.url}"
+                        synchronized(capturedLogs) {
+                            if (capturedLogs.size >= 50) capturedLogs.removeAt(0)
+                            capturedLogs.add(entry)
+                        }
+                        XposedBridge.log("[WibukuBridge] API: $entry")
                     }
                 }
             )
@@ -109,6 +127,15 @@ class BridgeHook : IXposedHookLoadPackage {
                         put("mode", "embedded-2-phone")
                     }
                     sendHttpResponse(s.getOutputStream(), 200, health.toString())
+                    return
+                }
+
+                // Captured API logs
+                if (httpMethod == "GET" && path == "/logs") {
+                    val logsJson = JSONObject().apply {
+                        put("logs", org.json.JSONArray(capturedLogs))
+                    }
+                    sendHttpResponse(s.getOutputStream(), 200, logsJson.toString())
                     return
                 }
 
