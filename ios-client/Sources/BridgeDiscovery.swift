@@ -280,27 +280,29 @@ final class BridgeDiscovery: ObservableObject {
         var ptr: UnsafeMutablePointer<ifaddrs>? = firstAddr
         while let current = ptr {
             let flags = Int32(current.pointee.ifa_flags)
-            let addr = current.pointee.ifa_addr.pointee
+            if let ifaAddr = current.pointee.ifa_addr {
+                let addr = ifaAddr.pointee
 
-            if (flags & (IFF_UP | IFF_RUNNING | IFF_LOOPBACK)) == (IFF_UP | IFF_RUNNING),
-               addr.sa_family == UInt8(AF_INET) {
-                let name = String(cString: current.pointee.ifa_name)
-                if name == "en0" || name.hasPrefix("en") {
-                    var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
-                    let result = getnameinfo(
-                        current.pointee.ifa_addr,
-                        socklen_t(addr.sa_len),
-                        &hostname,
-                        socklen_t(hostname.count),
-                        nil,
-                        0,
-                        NI_NUMERICHOST
-                    )
-                    if result == 0 {
-                        let ip = String(cString: hostname)
-                        let parts = ip.split(separator: ".")
-                        if parts.count == 4 {
-                            return "\(parts[0]).\(parts[1]).\(parts[2])"
+                if (flags & (IFF_UP | IFF_RUNNING | IFF_LOOPBACK)) == (IFF_UP | IFF_RUNNING),
+                   addr.sa_family == UInt8(AF_INET) {
+                    let name = String(cString: current.pointee.ifa_name)
+                    if name == "en0" || name.hasPrefix("en") {
+                        var hostname = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                        let result = getnameinfo(
+                            ifaAddr,
+                            socklen_t(addr.sa_len),
+                            &hostname,
+                            socklen_t(hostname.count),
+                            nil,
+                            0,
+                            NI_NUMERICHOST
+                        )
+                        if result == 0 {
+                            let ip = String(cString: hostname)
+                            let parts = ip.split(separator: ".")
+                            if parts.count == 4 {
+                                return "\(parts[0]).\(parts[1]).\(parts[2])"
+                            }
                         }
                     }
                 }
