@@ -139,6 +139,15 @@ class BridgeHook : IXposedHookLoadPackage {
                     return
                 }
 
+                // Captured session & device hash headers (for iOS direct mode)
+                if (httpMethod == "GET" && path == "/session") {
+                    val sessionJson = JSONObject().apply {
+                        put("headers", JSONObject(capturedHeaders as Map<*, *>))
+                    }
+                    sendHttpResponse(s.getOutputStream(), 200, sessionJson.toString())
+                    return
+                }
+
                 // Auth check
                 val authHeader = headers["authorization"] ?: ""
                 val tokenHeader = headers["x-bridge-token"] ?: ""
