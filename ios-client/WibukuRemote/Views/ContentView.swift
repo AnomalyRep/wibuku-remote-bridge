@@ -5,124 +5,141 @@ struct ContentView: View {
     @AppStorage("manualBridgeURL") private var manualURL = "http://192.168.1.100:8787"
     @AppStorage("tailscaleBridgeURL") private var tailscaleURL = "http://100.x.x.x:8787"
     @AppStorage("bridgeToken") private var bridgeToken = "wibuku-secret-token"
+    @AppStorage("wibukuApiBaseURL") private var apiBaseURL = "https://api.wibuku.app/v1"
 
-    @StateObject private var discovery = BridgeDiscovery()
-
-    @State private var method = "GET"
-    @State private var targetURL = "https://httpbin.org/get"
-    @State private var requestBody = ""
-    @State private var responseText = ""
-    @State private var statusCodeText = "-"
+    @State private var animeList: [AnimeItem] = AnimeItem.sampleList
+    @State private var searchText = ""
     @State private var isLoading = false
+    @State private var statusBanner: String?
 
     private var activeBridgeURL: String {
         switch mode {
-        case .autoScan:
+        case .autoScan, .manual:
             return manualURL
         case .tailscale:
             return tailscaleURL
-        case .manual:
-            return manualURL
         }
     }
 
+    private var filteredAnime: [AnimeItem] {
+        if searchText.isEmpty { return animeList }
+        return animeList.filter { $0.title.localizedCaseInsensitiveContains(searchText) }
+    }
+
+    private let columns = [
+        GridItem(.flexible(), spacing: 12),
+        GridItem(.flexible(), spacing: 12)
+    ]
+
     var body: some View {
-        NavigationView {
-            Form {
-                Section("Koneksi Bridge") {
-                    Picker("Mode", selection: $mode) {
-                        ForEach(ConnectionMode.allCases) { m in
-                            Text(m.rawValue).tag(m)
-                        }
+        TabView {
+            NavigationView {
+                ScrollView {
+                    if let banner = statusBanner {
+                        Text(banner)
+                            .font(.caption)
+                            .padding(8)
+                            .frame(maxWidth: .infinity)
+                            .background(Color.orange.opacity(0.15))
+                            .cornerRadius(8)
+                            .padding(.horizontal)
                     }
 
-                    if mode == .autoScan {
-                        Button(discovery.isScanning ? "Scanning..." : "Scan Wi-Fi (mDNS)") {
-                            discovery.startScan()
-                        }
-                        ForEach(discovery.discoveredEndpoints, id: \.self) { ep in
-                            Text(ep).font(.caption).foregroundColor(.secondary)
-                        }
-                    } else if mode == .tailscale {
-                        TextField("Tailscale URL (http://100.x.x.x:8787)", text: $tailscaleURL)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                    } else {
-                        TextField("Manual URL (http://192.168.x.x:8787)", text: $manualURL)
-                            .autocapitalization(.none)
-                            .disableAutocorrection(true)
-                    }
+                    LazyVGrid(columns: columns, spacing: 16) {
+                        ForEach(filteredAnime) { anime in
+                            NavigationLink(
+                                destination: AnimeDetailView(
+                                    anime: anime,
+                                    bridgeURL: activeBridgeURL,
+                                    bridgeToken: bridgeToken,
+                                    apiBaseURL: apiBaseURL
+                                )
+                            ) {
+                                VStack(alignment: .leading, spacing: 6) {
+                                    ZStack(alignment: .topTrailing) {
+                                        AsyncImage(url: URL(string: anime.posterURL)) { image in
+                                            image.resizable().scaledToFill()
+                                        } placeholder: {
+                                            Color.gray.opacity(0.2)
+                                        }
+                                        .frame(height: 210)
+                                        .frame(maxWidth: .infinity)
+                                        .cornerRadius(10)
+                                        .clipped()
 
-                    SecureField("Bridge Token", text: $bridgeToken)
+                                        Text(anime.latestEpisode)
+                                            .font(.caption2.bold())
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 3)
+                                            .background(Color.orange)
+                                            .foregroundColor(.white)
+                                            .cornerRadius(6)
+                                            .padding(6)
+                                    }
+
+                                    Text(anime.title)
+                                        .font(.subheadline.bold())
+                                        .lineLimit(2)
+                                        .foregroundColor(.primary)
+
+                                    Text("★ \(anime.rating)")
+                                        .font(.caption)
+                                        .foregroundColor(.orange)
+                                }
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    .padding()
                 }
-
-                Section("Request ke Android (Wibuku)") {
-                    Picker("Method", selection: $method) {
-                        Text("GET").tag("GET")
-                        Text("POST").tag("POST")
-                    }
-                    .pickerStyle(.segmented)
-
-                    TextField("Target URL", text: $targetURL)
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-
-                    if method == "POST" {
-                        TextEditor(text: $requestBody)
-                            .frame(height: 80)
-                            .overlay(RoundedRectangle(cornerRadius: 6).stroke(Color.gray.opacity(0.3)))
-                    }
-
-                    Button {
-                        Task { await send() }
-                    } label: {
-                        HStack {
-                            Spacer()
+                .navigationTitle("Wibuku iOS")
+                .searchable(text: $searchText, prompt: "Cari anime...")
+                .toolbar {
+                    ToolbarItem(placement: .navigationBarTrailing) {
+                        Button {
+                            Task { await fetchLatestAnime() }
+                        } label: {
                             if isLoading {
                                 ProgressView()
                             } else {
-                                Text("Kirim via Android")
-                                    .bold()
+                                Image(systemName: "arrow.clockwise")
                             }
-                            Spacer()
                         }
                     }
-                    .disabled(isLoading)
-                }
-
-                Section("Response (Status: \(statusCodeText))") {
-                    ScrollView {
-                        Text(responseText.isEmpty ? "Belum ada response" : responseText)
-                            .font(.system(.caption, design: .monospaced))
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                    .frame(minHeight: 160)
                 }
             }
-            .navigationTitle("Wibuku Bridge")
+            .tabItem {
+                Label("Anime", systemImage: "play.tv")
+            }
+
+            SettingsView()
+                .tabItem {
+                    Label("Bridge", systemImage: "antenna.radiowaves.left.and.right")
+                }
         }
+        .accentColor(.orange)
     }
 
-    private func send() async {
+    private func fetchLatestAnime() async {
         isLoading = true
         defer { isLoading = false }
+        let target = "\(apiBaseURL)/anime/latest"
         do {
             let res = try await BridgeClient.shared.sendRequest(
                 bridgeBaseURL: activeBridgeURL,
                 token: bridgeToken,
-                method: method,
-                targetURL: targetURL,
-                body: requestBody
+                method: "GET",
+                targetURL: target
             )
-            statusCodeText = "\(res.statusCode)"
-            if let err = res.error {
-                responseText = "Error: \(err)"
-            } else {
-                responseText = res.body ?? "(empty body)"
+            if let body = res.body, let data = body.data(using: .utf8),
+               let decoded = try? JSONDecoder().decode([AnimeItem].self, from: data) {
+                animeList = decoded
+                statusBanner = nil
+                return
             }
+            statusBanner = "Terhubung ke Android (Status \(res.statusCode)), menampilkan data sample."
         } catch {
-            statusCodeText = "ERR"
-            responseText = error.localizedDescription
+            statusBanner = "Bridge belum terhubung — menampilkan katalog sample."
         }
     }
 }
