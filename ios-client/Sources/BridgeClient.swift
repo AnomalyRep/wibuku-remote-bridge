@@ -2,6 +2,7 @@ import Foundation
 
 enum BridgeClientError: LocalizedError {
     case bridgeNotConfigured
+    case sessionNotSynced
     case invalidURL
     case httpError(Int, String)
     case decodingError(String)
@@ -9,9 +10,11 @@ enum BridgeClientError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .bridgeNotConfigured:
-            return "Android Bridge belum dikonfigurasi. Buka tab Settings untuk scan atau isi IP Android."
+            return "Android Bridge belum dikonfigurasi. Buka tab Bridge untuk scan atau isi IP Android."
+        case .sessionNotSynced:
+            return "Session Wibuku belum disinkronkan dari Android (/session)."
         case .invalidURL:
-            return "URL Android Bridge tidak valid."
+            return "URL tidak valid."
         case .httpError(let code, let message):
             return "HTTP \(code): \(message)"
         case .decodingError(let msg):
@@ -23,10 +26,18 @@ enum BridgeClientError: LocalizedError {
 @MainActor
 final class BridgeClient: ObservableObject {
     private static let authToken = "wibuku-secret-token"
+    private static let sessionStorageKey = "wibuku.hybrid.syncedSession"
+
+    @Published private(set) var syncedSession: SyncedSession?
+
     private let discovery: BridgeDiscovery
 
     init(discovery: BridgeDiscovery) {
         self.discovery = discovery
+        if let data = UserDefaults.standard.data(forKey: Self.sessionStorageKey),
+           let decoded = try? JSONDecoder().decode(SyncedSession.self, from: data) {
+            self.syncedSession = decoded
+        }
     }
 
     private var baseBridgeURL: String? {
@@ -34,7 +45,7 @@ final class BridgeClient: ObservableObject {
         return normalized.isEmpty ? nil : normalized
     }
 
-    // MARK: - Bridge Diagnostics (/health, /logs, /session)
+    // MARK: - Android Bridge Endpoints (/health, /logs, /session)
 
     func fetchHealth() async throws -> BridgeHealth {
         guard let base = baseBridgeURL else { throw BridgeClientError.bridgeNotConfigured }
@@ -52,17 +63,104 @@ final class BridgeClient: ObservableObject {
         return try JSONDecoder().decode(BridgeLogsResponse.self, from: data)
     }
 
-    func fetchSession() async throws -> BridgeSessionResponse {
+    @discardableResult
+    func syncSession() async throws -> SyncedSession {
         guard let base = baseBridgeURL else { throw BridgeClientError.bridgeNotConfigured }
         guard let url = URL(string: "\(base)/session") else { throw BridgeClientError.invalidURL }
         let (data, response) = try await URLSession.shared.data(from: url)
         try validateHTTP(response, data: data)
-        return try JSONDecoder().decode(BridgeSessionResponse.self, from: data)
+
+        let sessionResp = try JSONDecoder().decode(BridgeSessionResponse.self, from: data)
+        guard let apiBase = sessionResp.baseApiUrl, !apiBase.isEmpty else {
+            throw BridgeClientError.sessionNotSynced
+        }
+
+        let synced = SyncedSession(
+            baseApiUrl: BridgeDiscovery.normalizeURL(apiBase),
+            headers: sessionResp.headers,
+            syncedAt: Date()
+        )
+        if let encoded = try? JSONEncoder().encode(synced) {
+            UserDefaults.standard.set(encoded, forKey: Self.sessionStorageKey)
+        }
+        self.syncedSession = synced
+        return synced
     }
 
-    // MARK: - Proxied API Execution (POST /api/request)
+    func clearSyncedSession() {
+        UserDefaults.standard.removeObject(forKey: Self.sessionStorageKey)
+        syncedSession = nil
+    }
 
-    func executeRequest(
+    // MARK: - Hybrid Direct Request (iOS -> Wibuku Server, auto-refresh / fallback on 401/403)
+
+    func requestDirect(
+        method: String = "GET",
+        path: String? = nil,
+        fullURL: String? = nil,
+        extraHeaders: [String: String]? = nil,
+        body: Data? = nil,
+        allowFallbackProxy: Bool = true
+    ) async throws -> Data {
+        var session = syncedSession
+        if session == nil {
+            session = try await syncSession()
+        }
+        guard let activeSession = session else {
+            throw BridgeClientError.sessionNotSynced
+        }
+
+        let targetURLString = try resolveTargetURL(baseApiUrl: activeSession.baseApiUrl, path: path, fullURL: fullURL)
+        let (status, data) = try await performDirectHTTP(
+            method: method,
+            urlString: targetURLString,
+            sessionHeaders: activeSession.headers,
+            extraHeaders: extraHeaders,
+            body: body
+        )
+
+        if (200...299).contains(status) {
+            return data
+        }
+
+        // Session expired (401/403): refresh /session from Android and retry direct once
+        if status == 401 || status == 403 {
+            if let refreshed = try? await syncSession() {
+                let retryURL = try resolveTargetURL(baseApiUrl: refreshed.baseApiUrl, path: path, fullURL: fullURL)
+                let (retryStatus, retryData) = try await performDirectHTTP(
+                    method: method,
+                    urlString: retryURL,
+                    sessionHeaders: refreshed.headers,
+                    extraHeaders: extraHeaders,
+                    body: body
+                )
+                if (200...299).contains(retryStatus) {
+                    return retryData
+                }
+            }
+
+            // Fallback to Android POST /api/request if still blocked
+            if allowFallbackProxy, baseBridgeURL != nil {
+                let bodyText = body.flatMap { String(data: $0, encoding: .utf8) }
+                let proxyResp = try await executeFallbackProxy(
+                    method: method,
+                    path: path,
+                    fullURL: fullURL,
+                    headers: extraHeaders,
+                    body: bodyText
+                )
+                if (200...299).contains(proxyResp.statusCode) {
+                    return Data(proxyResp.body.utf8)
+                }
+                throw BridgeClientError.httpError(proxyResp.statusCode, proxyResp.body)
+            }
+        }
+
+        let message = String(data: data, encoding: .utf8) ?? "HTTP Error"
+        throw BridgeClientError.httpError(status, message)
+    }
+
+    func executeFallbackProxy(
         method: String = "GET",
         path: String? = nil,
         fullURL: String? = nil,
@@ -92,33 +190,71 @@ final class BridgeClient: ObservableObject {
         return try JSONDecoder().decode(BridgeProxyResponse.self, from: data)
     }
 
-    func proxyMediaURL(for targetURL: String) -> URL? {
-        guard let base = baseBridgeURL,
-              let encoded = targetURL.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) else {
-            return nil
-        }
-        return URL(string: "\(base)/proxy?url=\(encoded)")
-    }
-
-    // MARK: - Fase 1 Endpoints (akan dipetakan 1:1 ke endpoint asli Wibuku di Fase 2)
+    // MARK: - Fase 1 Placeholder Endpoints (akan dipetakan 1:1 di Fase 2)
 
     func fetchCatalog() async throws -> [AnimeItem] {
-        // Di Fase 2, path ini akan diganti dengan endpoint katalog asli dari /logs Android
-        _ = try await fetchHealth()
+        // Di Fase 2, memanggil requestDirect(method: "GET", path: "...")
+        if syncedSession == nil && baseBridgeURL != nil {
+            _ = try? await syncSession()
+        }
         return []
     }
 
     func searchAnime(query: String) async throws -> [AnimeItem] {
-        // Di Fase 2, path ini akan memanggil executeRequest(method: "GET", path: "...")
         _ = query
-        _ = try await fetchHealth()
+        if syncedSession == nil && baseBridgeURL != nil {
+            _ = try? await syncSession()
+        }
         return []
     }
 
     func fetchEpisodes(animeId: String) async throws -> [EpisodeItem] {
         _ = animeId
-        _ = try await fetchHealth()
         return []
+    }
+
+    // MARK: - Helpers
+
+    private func resolveTargetURL(baseApiUrl: String, path: String?, fullURL: String?) throws -> String {
+        if let full = fullURL, !full.isEmpty {
+            return full
+        }
+        guard let path, !path.isEmpty else {
+            throw BridgeClientError.invalidURL
+        }
+        let cleanBase = baseApiUrl.trimmingCharacters(in: CharacterSet(charactersIn: "/"))
+        let cleanPath = path.hasPrefix("/") ? path : "/\(path)"
+        return "\(cleanBase)\(cleanPath)"
+    }
+
+    private func performDirectHTTP(
+        method: String,
+        urlString: String,
+        sessionHeaders: [String: String],
+        extraHeaders: [String: String]?,
+        body: Data?
+    ) async throws -> (Int, Data) {
+        guard let url = URL(string: urlString) else {
+            throw BridgeClientError.invalidURL
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = method
+        request.timeoutInterval = 20.0
+        for (k, v) in sessionHeaders {
+            request.setValue(v, forHTTPHeaderField: k)
+        }
+        if let extraHeaders {
+            for (k, v) in extraHeaders {
+                request.setValue(v, forHTTPHeaderField: k)
+            }
+        }
+        request.httpBody = body
+
+        let (data, response) = try await URLSession.shared.data(for: request)
+        guard let http = response as? HTTPURLResponse else {
+            throw BridgeClientError.httpError(-1, "Respons bukan HTTP")
+        }
+        return (http.statusCode, data)
     }
 
     private func validateHTTP(_ response: URLResponse, data: Data) throws {

@@ -124,8 +124,8 @@ object SessionStore {
             put("service", "wibuku-bridge")
             put("port", port)
             put("nsdRegistered", nsdRegistered)
-            put("capturedHeadersCount", headers.size)
-            put("detectedBaseUrl", detectedBaseUrlRef.get() ?: JSONObject.NULL)
+            put("capturedHeadersCount", getForwardableHeaders().size)
+            put("baseApiUrl", detectedBaseUrlRef.get() ?: JSONObject.NULL)
             put("logsCount", logs.size)
         }
     }
@@ -148,13 +148,12 @@ object SessionStore {
 
     fun toSessionJson(): JSONObject {
         val headersObj = JSONObject()
-        for ((_, pair) in headers) {
-            headersObj.put(pair.first, pair.second)
+        for ((k, v) in getForwardableHeaders()) {
+            headersObj.put(k, v)
         }
         return JSONObject().apply {
-            put("detectedBaseUrl", detectedBaseUrlRef.get() ?: JSONObject.NULL)
-            put("capturedHeadersCount", headers.size)
-            put("capturedHeaders", headersObj)
+            put("baseApiUrl", detectedBaseUrlRef.get() ?: JSONObject.NULL)
+            put("headers", headersObj)
         }
     }
 

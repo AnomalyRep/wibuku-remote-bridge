@@ -129,7 +129,9 @@ final class BridgeDiscovery: ObservableObject {
         browser.browseResultsChangedHandler = { [weak self] results, _ in
             for result in results {
                 if case let .service(name, _, _, _) = result.endpoint {
-                    self?.resolveBonjourEndpoint(result.endpoint, displayName: name)
+                    Task { @MainActor in
+                        self?.resolveBonjourEndpoint(result.endpoint, displayName: name)
+                    }
                 }
             }
         }
@@ -170,7 +172,7 @@ final class BridgeDiscovery: ObservableObject {
         connection.start(queue: .global(qos: .userInitiated))
     }
 
-    private static func extractHostString(_ host: NWEndpoint.Host) -> String {
+    nonisolated private static func extractHostString(_ host: NWEndpoint.Host) -> String {
         switch host {
         case .ipv4(let addr):
             let raw = "\(addr)"

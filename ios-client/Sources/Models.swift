@@ -1,14 +1,14 @@
 import Foundation
 
-// MARK: - Bridge Protocol Models
+// MARK: - Bridge & Hybrid Session Models
 
-struct BridgeHealth: Codable, Equatable {
+struct BridgeHealth: Codable, Equatable, Hashable {
     let status: String
     let service: String
     let port: Int
     let nsdRegistered: Bool?
     let capturedHeadersCount: Int
-    let detectedBaseUrl: String?
+    let baseApiUrl: String?
     let logsCount: Int
 }
 
@@ -26,9 +26,14 @@ struct BridgeLogsResponse: Codable {
 }
 
 struct BridgeSessionResponse: Codable {
-    let detectedBaseUrl: String?
-    let capturedHeadersCount: Int
-    let capturedHeaders: [String: String]
+    let baseApiUrl: String?
+    let headers: [String: String]
+}
+
+struct SyncedSession: Codable, Equatable {
+    let baseApiUrl: String
+    let headers: [String: String]
+    let syncedAt: Date
 }
 
 struct BridgeProxyRequest: Codable {
@@ -79,5 +84,5 @@ struct EpisodeItem: Identifiable, Hashable, Codable {
     let id: String
     let number: String
     let title: String
-    let streamPathOrURL: String?
+    let streamURL: String?
 }

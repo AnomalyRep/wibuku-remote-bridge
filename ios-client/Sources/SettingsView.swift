@@ -6,8 +6,8 @@ struct SettingsView: View {
 
     @State private var manualInput: String = ""
     @State private var isCheckingHealth = false
+    @State private var isSyncingSession = false
     @State private var logsPreview: [BridgeLogEntry] = []
-    @State private var sessionInfo: BridgeSessionResponse?
     @State private var diagnosticError: String?
 
     var body: some View {
@@ -92,9 +92,9 @@ struct SettingsView: View {
                     }
                 }
 
-                Section("Bridge Aktif") {
+                Section("Bridge Aktif & Sinkronisasi Session") {
                     HStack {
-                        Text("URL")
+                        Text("URL Bridge")
                         Spacer()
                         Text(discovery.activeBridgeURL.isEmpty ? "-" : discovery.activeBridgeURL)
                             .font(.caption)
@@ -108,22 +108,29 @@ struct SettingsView: View {
                         HStack {
                             Text("Cek Status /health")
                             Spacer()
-                            if isCheckingHealth {
-                                ProgressView()
-                            }
+                            if isCheckingHealth { ProgressView() }
                         }
                     }
                     .disabled(discovery.activeBridgeURL.isEmpty || isCheckingHealth)
 
+                    Button {
+                        Task { await runSessionSync() }
+                    } label: {
+                        HStack {
+                            Text("Sinkronkan Session (/session)")
+                            Spacer()
+                            if isSyncingSession { ProgressView() }
+                        }
+                    }
+                    .disabled(discovery.activeBridgeURL.isEmpty || isSyncingSession)
+
                     if let health = discovery.lastHealth {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Label("Terhubung (\(health.status))", systemImage: "checkmark.shield.fill")
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Bridge Terhubung (\(health.status))", systemImage: "checkmark.shield.fill")
                                 .foregroundColor(.green)
-                            Text("Headers tertangkap: \(health.capturedHeadersCount)")
+                            Text("Headers tertangkap: \(health.capturedHeadersCount) | Log API: \(health.logsCount)")
                                 .font(.caption)
-                            Text("Log API: \(health.logsCount)")
-                                .font(.caption)
-                            Text("Detected Base URL: \(health.detectedBaseUrl ?? "Belum terdeteksi (buka Wibuku di Android)")")
+                            Text("Detected Base URL: \(health.baseApiUrl ?? "Belum terdeteksi")")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -132,16 +139,25 @@ struct SettingsView: View {
                             .font(.caption)
                             .foregroundColor(.red)
                     }
+
+                    if let synced = client.syncedSession {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Label("Session Tersimpan di iOS (Mode Direct Aktif)", systemImage: "bolt.fill")
+                                .font(.caption.bold())
+                                .foregroundColor(.accentColor)
+                            Text("Base API: \(synced.baseApiUrl)")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                            Text("Headers tersinkron: \(synced.headers.count)")
+                                .font(.caption2)
+                                .foregroundColor(.secondary)
+                        }
+                    }
                 }
 
-                Section("Diagnostik Fase 2 (/logs & /session)") {
+                Section("Diagnostik Fase 2 (/logs)") {
                     Button("Muat /logs (50 URL terakhir)") {
                         Task { await loadLogs() }
-                    }
-                    .disabled(discovery.activeBridgeURL.isEmpty)
-
-                    Button("Muat /session (Headers & Base URL)") {
-                        Task { await loadSession() }
                     }
                     .disabled(discovery.activeBridgeURL.isEmpty)
 
@@ -151,16 +167,7 @@ struct SettingsView: View {
                             .foregroundColor(.red)
                     }
 
-                    if let sessionInfo {
-                        VStack(alignment: .leading, spacing: 4) {
-                            Text("Base URL: \(sessionInfo.detectedBaseUrl ?? "-")")
-                                .font(.caption.bold())
-                            Text("Headers: \(sessionInfo.capturedHeadersCount)")
-                                .font(.caption)
-                        }
-                    }
-
-                    ForEach(logsPreview.prefix(10)) { log in
+                    ForEach(logsPreview.prefix(15)) { log in
                         VStack(alignment: .leading, spacing: 2) {
                             Text("\(log.method) [\(log.statusCode)]")
                                 .font(.caption2.bold())
@@ -187,20 +194,22 @@ struct SettingsView: View {
         isCheckingHealth = false
     }
 
+    private func runSessionSync() async {
+        isSyncingSession = true
+        diagnosticError = nil
+        do {
+            _ = try await client.syncSession()
+        } catch {
+            diagnosticError = error.localizedDescription
+        }
+        isSyncingSession = false
+    }
+
     private func loadLogs() async {
         diagnosticError = nil
         do {
             let res = try await client.fetchLogs()
             logsPreview = res.logs
-        } catch {
-            diagnosticError = error.localizedDescription
-        }
-    }
-
-    private func loadSession() async {
-        diagnosticError = nil
-        do {
-            sessionInfo = try await client.fetchSession()
         } catch {
             diagnosticError = error.localizedDescription
         }
