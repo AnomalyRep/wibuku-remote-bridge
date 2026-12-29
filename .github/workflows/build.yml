@@ -1,4 +1,4 @@
-name: Build Android LSPosed APK & iOS Client
+name: Build Android LSPosed APK & iOS IPA
 
 on:
   push:
@@ -33,13 +33,42 @@ jobs:
           name: wibuku-lsposed-bridge-apk
           path: android-lsposed/app/build/outputs/apk/debug/app-debug.apk
 
-  build-ios-swiftui:
-    runs-on: macos-latest
+  build-ios-ipa:
+    runs-on: macos-14
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Verify SwiftUI Source Syntax
-        working-directory: ios-client/WibukuRemote
+      - name: Install XcodeGen
+        run: brew install xcodegen
+
+      - name: Generate Xcode Project
+        working-directory: ios-client
+        run: xcodegen generate
+
+      - name: Build Unsigned iOS App
+        working-directory: ios-client
         run: |
-          swiftc -parse Services/BridgeDiscovery.swift Services/BridgeClient.swift Views/ContentView.swift
+          xcodebuild \
+            -project WibukuRemote.xcodeproj \
+            -scheme WibukuRemote \
+            -configuration Release \
+            -sdk iphoneos \
+            -derivedDataPath build \
+            CODE_SIGNING_ALLOWED=NO \
+            CODE_SIGNING_REQUIRED=NO \
+            CODE_SIGN_IDENTITY="" \
+            build
+
+      - name: Package Unsigned IPA
+        working-directory: ios-client
+        run: |
+          mkdir -p Payload
+          cp -r build/Build/Products/Release-iphoneos/WibukuRemote.app Payload/
+          zip -r WibukuRemote-unsigned.ipa Payload
+
+      - name: Upload iOS IPA Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: wibuku-ios-unsigned-ipa
+          path: ios-client/WibukuRemote-unsigned.ipa
