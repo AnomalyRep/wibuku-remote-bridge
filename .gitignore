@@ -1,6 +1,16 @@
-node_modules/
-dist/
+# Gradle & Android
 .gradle/
-build/
-*.apk
+**/build/
+local.properties
+*.iml
+.idea/
+*.jks
+*.keystore
+
+# Xcode & iOS
+ios-client/*.xcodeproj/
+ios-client/build/
+ios-client/Payload/
+ios-client/*.ipa
 .DS_Store
+DerivedData/

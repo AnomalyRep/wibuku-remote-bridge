@@ -1,13 +1,19 @@
-name: Build Android LSPosed APK & iOS IPA
+name: Build Android APK & iOS Unsigned IPA
 
 on:
   push:
     branches: [ main, master ]
+  pull_request:
+    branches: [ main, master ]
   workflow_dispatch:
 
 jobs:
-  build-android-lsposed:
+  build-android:
+    name: Build Android LSPosed Module
     runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: android-lsposed
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -18,23 +24,31 @@ jobs:
           java-version: '17'
           distribution: 'temurin'
 
-      - name: Setup Gradle
+      - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v3
         with:
           gradle-version: '8.7'
 
       - name: Build Debug APK
-        working-directory: android-lsposed
-        run: gradle assembleDebug
+        run: gradle assembleDebug --no-daemon
 
-      - name: Upload LSPosed APK Artifact
+      - name: Rename APK artifact
+        run: |
+          mkdir -p ../dist
+          cp app/build/outputs/apk/debug/app-debug.apk ../dist/wibuku-bridge-android.apk
+
+      - name: Upload Android APK
         uses: actions/upload-artifact@v4
         with:
-          name: wibuku-lsposed-bridge-apk
-          path: android-lsposed/app/build/outputs/apk/debug/app-debug.apk
+          name: wibuku-bridge-android
+          path: dist/wibuku-bridge-android.apk
 
-  build-ios-ipa:
-    runs-on: macos-14
+  build-ios:
+    name: Build iOS Unsigned IPA
+    runs-on: macos-latest
+    defaults:
+      run:
+        working-directory: ios-client
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -43,11 +57,9 @@ jobs:
         run: brew install xcodegen
 
       - name: Generate Xcode Project
-        working-directory: ios-client
         run: xcodegen generate
 
-      - name: Build Unsigned iOS App
-        working-directory: ios-client
+      - name: Build Unsigned Release (.app)
         run: |
           xcodebuild \
             -project WibukuRemote.xcodeproj \
@@ -57,18 +69,18 @@ jobs:
             -derivedDataPath build \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
-            CODE_SIGN_IDENTITY="" \
-            build
+            CODE_SIGNING_IDENTITY="" \
+            clean build
 
       - name: Package Unsigned IPA
-        working-directory: ios-client
         run: |
           mkdir -p Payload
-          cp -r build/Build/Products/Release-iphoneos/WibukuRemote.app Payload/
-          zip -r WibukuRemote-unsigned.ipa Payload
+          cp -R build/Build/Products/Release-iphoneos/WibukuRemote.app Payload/
+          zip -qry WibukuRemote-unsigned.ipa Payload
+          ls -lh WibukuRemote-unsigned.ipa
 
-      - name: Upload iOS IPA Artifact
+      - name: Upload iOS Unsigned IPA
         uses: actions/upload-artifact@v4
         with:
-          name: wibuku-ios-unsigned-ipa
+          name: WibukuRemote-unsigned
           path: ios-client/WibukuRemote-unsigned.ipa
